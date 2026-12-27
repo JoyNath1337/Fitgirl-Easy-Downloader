@@ -45,9 +45,56 @@ CF_WAIT_SECS = 120
 TURNSTILE_WAIT_SECS = 25
 CLICK_WIDGET_AFTER_SECS = 7
 TYPICAL_PART_SIZE = 524288000
-PROFILE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".temp_browser_profile")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROFILE_DIR = os.path.join(BASE_DIR, ".temp_browser_profile")
+INPUT_FILE = os.path.join(BASE_DIR, "input.txt")
+DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+
+# nodriver drives browsers over the Chrome DevTools Protocol, so only
+# Chromium-based browsers are usable, no matter what the system default is.
+CHROMIUM_EXECUTABLES = {"chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "chromium.exe"}
+
+def is_chromium_browser(exe):
+    return bool(exe) and os.path.basename(exe).lower() in CHROMIUM_EXECUTABLES
 
 def get_default_browser():
+    """Default browser executable, but only when it is Chromium-based.
+
+    A Firefox/Safari default cannot be automated by nodriver; passing it
+    to uc.start() crashes with "Failed to connect to browser".
+    """
+    exe = default_browser_from_registry()
+    if exe and is_chromium_browser(exe):
+        return exe
+    if exe:
+        log.warning("Default browser is not Chromium-based", f"{exe} — will look for Chrome/Edge/etc instead")
+    return None
+
+def find_chromium_browser():
+    """Search standard install locations for a Chromium-based browser."""
+    roots = [os.environ.get(name) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA")]
+    sub_paths = [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Google\Chrome Beta\Application\chrome.exe",
+        r"Google\Chrome SxS\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"Microsoft\Edge Beta\Application\msedge.exe",
+        r"Microsoft\Edge Dev\Application\msedge.exe",
+        r"Microsoft\Edge SxS\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Vivaldi\Application\vivaldi.exe",
+        r"Chromium\Application\chrome.exe",
+    ]
+    for root in roots:
+        if not root:
+            continue
+        for sub_path in sub_paths:
+            path = os.path.join(root, sub_path)
+            if os.path.isfile(path):
+                return path
+    return None
+
+def default_browser_from_registry():
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
@@ -179,7 +226,7 @@ def download_file(download_url, output_path):
     log.success("Successfully downloaded file", short)
     return True
 
-def remove_link(processed_link, input_file="input.txt"):
+def remove_link(processed_link, input_file=INPUT_FILE):
     with open(input_file, "r", encoding="utf-8") as file:
         links = file.readlines()
     with open(input_file, "w", encoding="utf-8") as file:
@@ -377,11 +424,14 @@ async def run(links, downloads_folder):
     log.info("Launching browser", "nodriver + persistent profile")
 
     browser_executable = get_default_browser()
-
     if browser_executable:
         log.info("Default browser detected", browser_executable)
     else:
-        log.warning("Default browser not detected", "letting nodriver choose")
+        browser_executable = find_chromium_browser()
+        if browser_executable:
+            log.info("Found Chromium-based browser", browser_executable)
+        else:
+            log.warning("No browser detected", "letting nodriver choose")
 
     browser = await uc.start(
         headless=False,
@@ -443,7 +493,7 @@ def silence_pipe_teardown_noise(unraisable):
 def main():
     sys.unraisablehook = silence_pipe_teardown_noise
 
-    with open("input.txt", "r", encoding="utf-8") as file:
+    with open(INPUT_FILE, "r", encoding="utf-8") as file:
         links = [line.strip() for line in file if line.strip()]
 
     if not links:
@@ -460,7 +510,7 @@ def main():
     else:
         game_name = "downloads"
 
-    downloads_folder = os.path.join("downloads", game_name)
+    downloads_folder = os.path.join(DOWNLOADS_DIR, game_name)
     os.makedirs(downloads_folder, exist_ok=True)
     log.info("Download folder", downloads_folder)
     log.info("Links to process", len(links))
